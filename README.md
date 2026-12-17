@@ -147,17 +147,32 @@ GitHub issue. The page follows the WebGUI theme (black, white, azure, gray).
 ## Unraid updates and new kernels
 
 The module must match the kernel exactly, so every Unraid release needs its own
-build. The `Modules` workflow runs daily (`scripts/discover-kernels`): it
+build. It is also code that runs in the kernel, so the plugin loads only the
+modules its own release names: every plugin release carries
+`modules.sha256`, the SHA-256 of the module published for each kernel,
+inside the package that the plg pins by SHA-256. `gpu-unlock-ctl` fetches a
+module only for a kernel in that list and installs the download only when its
+bytes have the listed SHA-256. Nothing else is read from the release the
+module comes from, and a module on the flash drive that is not the listed one
+is removed. A published module is never rebuilt or replaced.
+
+The `Modules` workflow runs daily (`scripts/discover-kernels`): it
 takes the kernels listed in `kernels.txt`, the kernel of every current stable
 Unraid release (Unraid's release feed lists the releases and each release
 note names its kernel) and every kernel ich777 has published a tree for that
 is newer than the newest one released here, builds those that have no module
 yet (a few per night), and attaches each to a release named after the kernel.
-A new Unraid version is normally covered within a day of its release, often
-before it: 6.18.60, the kernel of Unraid 7.3.5 and 7.4.0, was built six days
-before they came out. Any other kernel, for example an older release
-candidate, can be built by hand: Actions, Modules, Run workflow, with the
-kernel version as input.
+It then adds the new module's SHA-256 to `modules.sha256` and cuts a plugin
+release, the next patch version, that carries the new line. A new Unraid
+version is normally covered within a day of its release, often before it:
+6.18.60, the kernel of Unraid 7.3.5 and 7.4.0, was built six days before
+they came out. Any other kernel, for example an older release candidate, can
+be built by hand: Actions, Modules, Run workflow, with the kernel version as
+input.
+
+So a new kernel reaches your server as a plugin update. **Before you reboot
+into an Unraid update, update GPU Unlock if the Plugins page offers a newer
+version.**
 
 On the server, a missing module is fetched at three moments. Every minute, a
 cron entry reads the kernel version of `/boot/bzimage`, which an Unraid
@@ -170,13 +185,19 @@ fails, as it does when the network is not up yet during the plugin phase, the
 plugin keeps trying in the background for about an hour. So if you reboot
 right after the update, the first boot into the new kernel runs locked, the
 module arrives during that boot and a notification asks for one more power
-cycle. If no build exists yet, you get a warning once per boot and the fetch
+cycle. If the download fails, you get a warning once per boot and the fetch
 is tried again every half hour.
 
+When the installed plugin version does not list the kernel, nothing is
+downloaded: the page, `status` and a notification (once per boot) ask you to
+update the plugin. Its install then fetches the module. If the server already
+runs that kernel, the unlock follows at the next power cycle.
+
 A new upstream gpu-unlock version is a plugin update: `versions.env` pins the
-upstream commit, the Modules workflow rebuilds every kernel for the new
-version (`force`), and the plugin replaces the module on the flash drive when
-the pinned version changes. When the new version loads more firmware files
+upstream commit and `modules.sha256` starts empty for it, the Modules
+workflow builds every kernel for the new version and lists the new modules,
+and the plugin replaces the module on the flash drive when the pinned version
+changes. When the new version loads more firmware files
 than the set on the flash drive holds, the page, `status` and `check` report
 the firmware as incomplete and ask you to generate it again; the hook still
 stages the old set meanwhile, so the cards whose files are there stay
@@ -225,7 +246,9 @@ gpu-unlock-ctl uninstall [--purge]
 Settings file `/boot/config/plugins/gpu-unlock/gpu-unlock.cfg` (optional):
 `FIRMWARE_IMAGE="registry.example/firmware-gen:tag"` to run a pre-built
 generator image instead of building it locally, `RELEASE_BASE="https://..."`
-to fetch modules from a fork.
+to download the modules from a mirror of this repository's releases. A
+mirror has to serve the same files: a module is installed only when it
+matches `modules.sha256`, so another repository's own builds are refused.
 
 ## Building and developing
 
@@ -233,6 +256,7 @@ to fetch modules from a fork.
 ./scripts/dev-env --root make check          # lint (shellcheck, shfmt, php -l, escaping, node --check, xmllint, CA wrapper, actionlint) and tests
 ./scripts/dev-env make build                 # dist/gpu-unlock-<version>.txz and a dev gpu-unlock.plg
 ./scripts/build-module --kver 6.18.58-Unraid # the module for one kernel (Docker; caches the ~300 MB tree)
+./scripts/pin-modules --repo tabilzad/gpu-unlock-unraid --verify   # every module in modules.sha256 against the published bytes
 make firmware-gen                            # build and run the on-box generator here, into dist/firmware
 bash tests/preview.sh unlocked               # the settings page at http://127.0.0.1:8088/, without an Unraid server
 ```
@@ -250,9 +274,20 @@ automated test, the preview is how it is checked. Releases: tag `vX.Y.Z`; `relea
 package, renders and lints the plg and publishes them. The plugin version shown
 by Unraid is date based (`YYYY.MM.DD.N`), derived from the tag.
 
+The Modules workflow makes a release by itself when it lists the module for
+a new kernel: it commits the line in `modules.sha256` and a changelog
+section to `main`, tags the next patch version and runs `release.yml`. It
+does that only while `main` is exactly the newest release. When `main` holds
+changes that are not released yet, it commits the line and stops with a
+warning, and the next release you tag carries it. `release.yml` refuses a
+release whose list lacks a kernel named in `kernels.txt`
+(`scripts/lint-pins --release`). Its commits use the author of the newest
+release tag.
+
 Layout: `src/` is the package tree rooted at `/`, `plugin/` the plg template
 and Slackware description, `docker/` the module build, `scripts/` the build
-tooling, `versions.env` the pinned upstream commit, `ca/` the Community
+tooling, `versions.env` the pinned upstream commit, `modules.sha256` the
+SHA-256 of every published module, `ca/` the Community
 Applications wrapper and icon (see [ca/README.md](ca/README.md)).
 
 ## Credits

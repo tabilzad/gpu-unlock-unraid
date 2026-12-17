@@ -27,15 +27,23 @@ pending=$(pending_kernel || true)
 [ "$pending" = "$running" ] && pending=""
 # In the plugin phase of a boot the network is often not up yet and the fetch
 # above fails. Keep trying in the background for about an hour, so the first
-# boot into a new kernel still ends with the module on the flash drive.
+# boot into a new kernel still ends with the module on the flash drive. A
+# kernel this plugin version pins no module for is not worth a retry: only a
+# plugin update changes that, and its install runs this script again.
 for k in $running $pending; do
-  if ! module_ok "$k"; then
+  if ! module_ok "$k" && module_pinned "$k"; then
     nohup "$CTL_BIN" retry >>"$RETRY_LOG" 2>&1 </dev/null &
     break
   fi
 done
 targets=$(effective_targets)
-if module_ok "$running"; then module_line="module $MODULE_VERSION for $running: on the flash drive"; else module_line="module for $running: NOT available yet (the unlock cannot run on this kernel)"; fi
+if module_ok "$running"; then
+  module_line="module $MODULE_VERSION for $running: on the flash drive"
+elif module_pinned "$running"; then
+  module_line="module for $running: NOT on the flash drive yet (the unlock cannot run on this kernel)"
+else
+  module_line="module for $running: none pinned by this plugin version (update the plugin)"
+fi
 case "$(firmware_state)" in
   present) fw_line="firmware $NV: on the flash drive" ;;
   missing) fw_line="firmware $NV: NOT generated yet (Settings, GPU Unlock, Generate firmware)" ;;

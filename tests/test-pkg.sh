@@ -18,6 +18,8 @@ assert "first entry is ./" bash -c "printf '%s\n' \"\$1\" | head -n1 | grep -q '
 assert "control tool is executable" bash -c "printf '%s\n' \"\$1\" | grep -q '^-rwxr-xr-x .* usr/local/sbin/gpu-unlock-ctl\$'" _ "$listing"
 assert "hook is executable" bash -c "printf '%s\n' \"\$1\" | grep -q '^-rwxr-xr-x .* usr/local/emhttp/plugins/gpu-unlock/hook/pre-nvidia.sh\$'" _ "$listing"
 assert "env file is packaged" bash -c "printf '%s\n' \"\$1\" | grep -q ' usr/local/emhttp/plugins/gpu-unlock/gpu-unlock.env\$'" _ "$listing"
+assert "the module checksums are packaged, not executable" bash -c "printf '%s\n' \"\$1\" | grep -q '^-rw-r--r-- .* usr/local/emhttp/plugins/gpu-unlock/modules.sha256\$'" _ "$listing"
+assert "the packaged checksums are the repository's" bash -c "tar -xJOf '$txz' usr/local/emhttp/plugins/gpu-unlock/modules.sha256 | cmp -s - '$REPO/modules.sha256'"
 assert "slack-desc is packaged" bash -c "printf '%s\n' \"\$1\" | grep -q ' install/slack-desc\$'" _ "$listing"
 assert "page is packaged" bash -c "printf '%s\n' \"\$1\" | grep -q ' usr/local/emhttp/plugins/gpu-unlock/GpuUnlock.page\$'" _ "$listing"
 for f in styles/gpu-unlock.css javascript/gpu-unlock.js include/render.php include/model.php include/ui.php include/view.php include/exec.php include/status.php; do
@@ -31,6 +33,10 @@ if command -v installpkg >/dev/null 2>&1; then
   assert_rc "installpkg" 0 bash -c "ROOT='$root' installpkg '$txz' > '$tmp/installpkg.log' 2>&1"
   assert "installed: control tool" test -x "$root/usr/local/sbin/gpu-unlock-ctl"
   assert "installed: env file" test -s "$root/usr/local/emhttp/plugins/gpu-unlock/gpu-unlock.env"
+  assert "installed: module checksums" test -s "$root/usr/local/emhttp/plugins/gpu-unlock/modules.sha256"
+  # The installed tool reads the packaged list: a kernel in kernels.txt is fetchable, an unknown one is not.
+  assert "installed tool knows a listed kernel" bash -c "GU_TEST_MODE=1 GU_KVER=6.18.58-Unraid ROOT='$root' '$root/usr/local/sbin/gpu-unlock-ctl' status --json | grep -q '\"module_pinned\":true'"
+  assert "installed tool knows an unlisted kernel" bash -c "GU_TEST_MODE=1 GU_KVER=9.99.99-Unraid ROOT='$root' '$root/usr/local/sbin/gpu-unlock-ctl' status --json | grep -q '\"module_pinned\":false'"
   assert "installed: page" test -s "$root/usr/local/emhttp/plugins/gpu-unlock/GpuUnlock.page"
   assert "installed: package database entry" bash -c "ls '$root'/var/lib/pkgtools/packages/gpu-unlock-* '$root'/var/log/packages/gpu-unlock-* 2>/dev/null | grep -q ."
   assert "installed tool runs from the fake root" bash -c "GU_TEST_MODE=1 GU_KVER=6.18.58-Unraid ROOT='$root' '$root/usr/local/sbin/gpu-unlock-ctl' status > /dev/null"
@@ -61,6 +67,8 @@ done
 for key in UPSTREAM_REF MODULE_VERSION; do
   assert "module Dockerfile default $key" grep -qx "ARG $key=$(sed -n "s/^$key=//p" "$REPO/versions.env")" "$REPO/docker/module.Dockerfile"
 done
+assert "the firmware generator's base image is pinned by digest" grep -Eqx 'FROM python:[0-9.]+-alpine@sha256:[0-9a-f]{64}' "$REPO/src/usr/local/emhttp/plugins/gpu-unlock/docker/Dockerfile"
+assert "and the build does not ask the registry for a newer one" bash -c "! grep -q -- '--pull' '$REPO/src/usr/local/sbin/gpu-unlock-ctl'"
 assert "FIRMWARE_FILES names .bin files only" test -z "$(printf '%s' "$FW_FILES" | tr ' ' '\n' | grep -v '\.bin$')"
 assert "FIRMWARE_FILES has no duplicate" test "$(printf '%s' "$FW_FILES" | tr ' ' '\n' | sort | uniq -d | wc -l)" = 0
 

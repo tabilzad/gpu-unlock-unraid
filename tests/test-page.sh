@@ -44,6 +44,10 @@ fake_card 0000:01:00.0 0x2204 nvidia
 fake_card 0000:02:00.0 0x1234
 fake_card 0000:03:00.0 0x2684 vfio-pci
 
+# The plugin version under test lists the modules for these two kernels.
+fake_pin 6.18.58-Unraid
+fake_pin 6.18.70-Unraid
+
 echo "page: a fresh install"
 assert_rc "the page renders" 0 render white-bannered
 assert "nothing on stderr" test ! -s "$ROOT/page.err"
@@ -174,6 +178,14 @@ assert_grep "fetch-pending through the endpoint" '"ok":true' "$body"
 render
 has "the staged kernel's module is there" 'is on the flash drive for 6.18.70-Unraid, the staged Unraid update the next boot runs, and for 6.18.58-Unraid.'
 lacks "the notice is gone" 'data-action="fetch-pending"'
+# A staged kernel this plugin version lists no module for: no Fetch button,
+# the page asks for a plugin update instead.
+fake_bzimage 6.18.71-Unraid
+render
+has "an unlisted staged kernel: the notice asks for a plugin update" 'This version of the plugin carries no checksum for its module, so it fetches none: update GPU Unlock on the Plugins page before you reboot'
+has "and so does the module step" 'The next boot runs 6.18.71-Unraid (a staged Unraid update), and this version of the plugin carries no checksum for its module'
+lacks "with no fetch button" 'data-action="fetch-pending"'
+has "next boot is not ready" 'The next boot is not ready: no module for kernel 6.18.71-Unraid is on the flash drive.'
 rm -f "$ROOT/boot/bzimage"
 
 echo "page: targets on the kernel command line"

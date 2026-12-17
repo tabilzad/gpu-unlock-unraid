@@ -44,15 +44,62 @@ assert "module on the flash drive" test -s "$FLASH/modules/6.18.58-Unraid/gpu_un
 assert "SHA256SUMS verifies" bash -c "cd '$FLASH/modules/6.18.58-Unraid' && sha256sum -c SHA256SUMS > /dev/null"
 assert_grep "manifest carries the module version" "^module_version=$MV\$" "$FLASH/modules/6.18.58-Unraid/manifest.txt"
 assert_grep "manifest carries the source" '^source=file://' "$FLASH/modules/6.18.58-Unraid/manifest.txt"
+assert_grep "manifest carries the pinned SHA-256" "^sha256=$(sha256sum "$FLASH/modules/6.18.58-Unraid/gpu_unlock.ko" | cut -d' ' -f1)\$" "$FLASH/modules/6.18.58-Unraid/manifest.txt"
+assert "nothing but the module is taken from the release" test "$(find "$FLASH/modules/6.18.58-Unraid" -type f | wc -l)" = 3
 ctl fetch >"$out" 2>&1
 assert_grep "second fetch is a no-op" 'already on the flash drive' "$out"
 assert_rc "fetch --force downloads again" 0 ctl fetch --force
-assert_rc "fetch of an unpublished kernel fails" 1 ctl fetch 6.18.99-Unraid
+fake_pin 6.18.99-Unraid
+assert_rc "fetch of a listed but unpublished kernel fails" 1 ctl fetch 6.18.99-Unraid
 assert "unpublished kernel leaves nothing behind" test ! -e "$FLASH/modules/6.18.99-Unraid"
-fake_release 6.18.61-Unraid bad
-assert_rc "fetch with a wrong checksum fails" 1 ctl fetch 6.18.61-Unraid
-assert "wrong checksum leaves nothing behind" test ! -e "$FLASH/modules/6.18.61-Unraid"
 assert_rc "fetch rejects a non-Unraid version" 1 ctl fetch 6.18.61
+
+echo "ctl: only the module this plugin version lists is installed"
+# The module was replaced in the release, with a matching .sha256 beside it.
+fake_release 6.18.61-Unraid replaced
+assert "the release is consistent with itself" bash -c "cd '$ROOT/releases/6.18.61-Unraid' && sha256sum -c 'gpu_unlock-$MV-6.18.61-Unraid.ko.sha256' > /dev/null"
+ctl fetch 6.18.61-Unraid >"$out" 2>&1
+assert_rc "a replaced module is refused" 1 ctl fetch 6.18.61-Unraid
+assert_grep "and the reason names the pin" 'is not the module this plugin version pins for 6.18.61-Unraid' "$out"
+assert "a replaced module leaves nothing behind" test ! -e "$FLASH/modules/6.18.61-Unraid"
+# Published, but not in this plugin version's list.
+fake_release 6.18.62-Unraid unpinned
+ctl fetch 6.18.62-Unraid >"$out" 2>&1
+assert_rc "a module this version does not list is refused with exit 2" 2 ctl fetch 6.18.62-Unraid
+assert_grep "the user is told to update the plugin" 'pins no gpu_unlock .* module for 6.18.62-Unraid' "$out"
+assert_not_grep "and nothing is downloaded" 'fetching ' "$out"
+assert "an unlisted module leaves nothing behind" test ! -e "$FLASH/modules/6.18.62-Unraid"
+assert_rc "--force does not get around the list" 2 ctl fetch 6.18.62-Unraid --force
+# A module an earlier plugin version put on the flash drive, intact by its own
+# SHA256SUMS: one for a kernel this version does not list, one that is not the
+# listed bytes. The boot rule would load either, so the check removes them.
+for k in 6.18.62-Unraid 6.18.99-Unraid; do
+  mkdir -p "$FLASH/modules/$k"
+  printf 'whatever an earlier fetch accepted for %s\n' "$k" >"$FLASH/modules/$k/gpu_unlock.ko"
+  printf 'kernel=%s\nmodule_version=%s\n' "$k" "$MV" >"$FLASH/modules/$k/manifest.txt"
+  (cd "$FLASH/modules/$k" && sha256sum gpu_unlock.ko manifest.txt >SHA256SUMS)
+done
+ctl status --json >"$out" 2>/dev/null
+assert_rc "status counts neither as a usable module" 0 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if all(not m["ok"] for m in d["modules"] if m["kernel"] in ("6.18.62-Unraid", "6.18.99-Unraid")) else 1)' "$out"
+ctl check --quiet >/dev/null 2>&1
+# (That check also looked at the staged kernel and the firmware; the tests
+# below start from a boot that has not notified about either.)
+rm -f "$ROOT"/run/gpu-unlock/notified-* "$ROOT"/run/gpu-unlock/fetch-failed-*
+: >"$ROOT/notify.log"
+assert "check removes the module of an unlisted kernel" test ! -e "$FLASH/modules/6.18.62-Unraid"
+assert "check removes a module that is not the listed one" test ! -e "$FLASH/modules/6.18.99-Unraid"
+assert "check keeps the listed module" test -s "$FLASH/modules/6.18.58-Unraid/gpu_unlock.ko"
+# A mirror serves the same bytes: accepted, wherever they come from.
+mkdir -p "$ROOT/mirror/6.18.58-Unraid"
+cp "$ROOT/releases/6.18.58-Unraid/gpu_unlock-$MV-6.18.58-Unraid.ko" "$ROOT/mirror/6.18.58-Unraid/"
+printf 'RELEASE_BASE="file://%s"\n' "$ROOT/mirror" >"$FLASH/gpu-unlock.cfg"
+assert_rc "a mirror with the listed bytes is accepted" 0 ctl fetch --force
+assert_grep "the manifest names the mirror" "^source=file://$ROOT/mirror/" "$FLASH/modules/6.18.58-Unraid/manifest.txt"
+printf 'x' >>"$ROOT/mirror/6.18.58-Unraid/gpu_unlock-$MV-6.18.58-Unraid.ko"
+assert_rc "a mirror with other bytes is refused" 1 ctl fetch --force
+assert "and the module on the flash drive stays" test -s "$FLASH/modules/6.18.58-Unraid/gpu_unlock.ko"
+printf 'RELEASE_BASE="file://%s"\n' "$ROOT/releases" >"$FLASH/gpu-unlock.cfg"
+rm -rf "$ROOT/mirror"
 printf 'module_version=0.9.0\n' >"$FLASH/modules/6.18.58-Unraid/manifest.txt"
 (cd "$FLASH/modules/6.18.58-Unraid" && sha256sum gpu_unlock.ko manifest.txt >SHA256SUMS)
 ctl fetch >"$out" 2>&1
@@ -67,6 +114,31 @@ assert_grep "check notified about the staged kernel" 'ready for kernel 6.18.60-U
 assert_grep "check notified about missing firmware" 'firmware not generated' "$ROOT/notify.log"
 fake_firmware "$FLASH/firmware"
 assert_rc "check --quiet with everything present" 0 ctl check --quiet
+# A staged kernel this plugin version does not list: nothing to fetch, the
+# user is asked to update the plugin, once.
+fake_bzimage 6.18.71-Unraid
+fake_release 6.18.71-Unraid unpinned
+: >"$ROOT/notify.log"
+assert_rc "check with an unlisted staged kernel fails" 1 ctl check --quiet
+assert "the user is asked to update the plugin first" test "$(grep -c 'update the plugin before you reboot' "$ROOT/notify.log")" = 1
+assert_grep "with the kernel named" 'the next boot runs kernel 6.18.71-Unraid' "$ROOT/notify.log"
+assert "nothing was fetched" test ! -e "$FLASH/modules/6.18.71-Unraid"
+ctl check --quiet >/dev/null 2>&1
+assert_rc "the minute job has nothing to fetch either" 1 ctl check --staged
+assert "asked once this boot" test "$(grep -c 'update the plugin before you reboot' "$ROOT/notify.log")" = 1
+ctl status --json >"$out" 2>/dev/null
+assert_rc "json: the staged kernel is not listed, the running one is" 0 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["module_pinned"] is True and d["pending_module_pinned"] is False and d["pending_module_present"] is False else 1)' "$out"
+ctl status >"$out" 2>/dev/null
+assert_grep "status text says so" 'staged kernel:  6.18.71-Unraid  module: MISSING (this plugin version pins none for it: update the plugin)' "$out"
+# The plugin update arrives: its list has the kernel, and its install runs the check.
+fake_pin 6.18.71-Unraid
+rm -f "$ROOT/run/gpu-unlock/fetch-failed-6.18.71-Unraid"
+assert_rc "after the plugin update the module is fetched" 0 ctl check --quiet
+assert "the staged kernel's module is on the flash drive" test -s "$FLASH/modules/6.18.71-Unraid/gpu_unlock.ko"
+rm -rf "$FLASH/modules/6.18.71-Unraid" "$ROOT/releases/6.18.71-Unraid"
+
+# A staged kernel that is listed but whose download fails.
+fake_pin 6.18.70-Unraid
 fake_bzimage 6.18.70-Unraid
 : >"$ROOT/notify.log"
 assert_rc "check with an unpublished staged kernel fails" 1 ctl check --quiet

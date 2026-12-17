@@ -23,7 +23,7 @@ copies from the flash drive before udev loads the driver (section 3).
 | What | From | Check |
 | --- | --- | --- |
 | The plugin package (about 40 KB) | this repository's release, the plg's only `<FILE><URL>` | `<SHA256>` in the plg; cached on the flash drive, so a boot with a valid cache downloads nothing |
-| `gpu_unlock.ko` for the exact running kernel and for a staged Unraid update (about 120 KB each) | this repository's releases named after the kernel (for example `6.18.58-Unraid`) | a `.sha256` file from the same release |
+| `gpu_unlock.ko` for the exact running kernel and for a staged Unraid update (about 120 KB each) | this repository's releases named after the kernel (for example `6.18.58-Unraid`) | the SHA-256 listed for that kernel in `modules.sha256`, a file inside the plugin package (which the plg pins); a kernel that is not listed gets no download |
 | The firmware generator's inputs: NVIDIA's driver installer and kernel-module source for 610.43.03 (about 370 MB) | `download.nvidia.com`, inside a Docker build on the server | SHA-256 values pinned in `versions.env` and passed into the build; any other content is refused |
 
 **The kernel module is a prebuilt binary.** The `Modules` workflow
@@ -31,13 +31,33 @@ copies from the flash drive before udev loads the driver (section 3).
 from the upstream commit pinned in `versions.env` (`UPSTREAM_REF`), against
 [ich777's prepared Unraid kernel trees](https://github.com/ich777/unraid_kernel/releases).
 Each release lists the upstream commit and the tree it was built from, and a
-`.manifest.txt` beside the module records the same. The `.sha256` comes from the same
-release, so it shows the download is intact, not who built it. The build can be
+`.manifest.txt` beside the module records the same. The build can be
 repeated with `./scripts/build-module --kver <kernel>` (Docker).
+
+**The module is pinned by the reviewed package, not by the release it is downloaded
+from** (since 0.5.0, after the review in
+[issue 4](https://github.com/tabilzad/gpu-unlock-unraid/issues/4)).
+`modules.sha256` in the repository lists the SHA-256 of the module published for
+each kernel; `scripts/build-txz` packs it into the `.txz`, and the plg pins the
+`.txz`. `fetch_module` in `gpu-unlock-ctl` looks the kernel up in that file. A
+kernel that is not listed gets no download. A download is installed only when its
+bytes have the listed SHA-256. The `.sha256` and `.manifest.txt` in the release
+are not read by the plugin, and `RELEASE_BASE` in the settings file only changes
+where the bytes come from. At install, at every boot and daily, a module on the
+flash drive that is not the listed one is removed, which also covers modules an
+earlier plugin version fetched.
+
+A new kernel therefore needs a new plugin version. The `Modules` workflow
+publishes the module, adds its line to `modules.sha256` and cuts the next patch
+release. Its build jobs hold a read-only token and only produce artifacts; one
+job publishes, and it never replaces an asset (no `--clobber`, no rebuild of a
+published module). `scripts/pin-modules --verify` compares every listed
+SHA-256 with the published bytes.
 
 **No NVIDIA file is redistributed.** The firmware the module needs is generated on the
 user's server by upstream's own generator scripts, in a Docker image built locally from
-`python:3.12-alpine` and the pinned upstream commit
+`python:3.12-alpine` (pinned by digest; its `apk` packages come from that
+image's Alpine release and are not pinned) and the pinned upstream commit
 (`src/usr/local/emhttp/plugins/gpu-unlock/docker/`). The result (16 files, about 110 MB)
 is verified against its `SHA256SUMS` before it replaces anything. NVIDIA's licence
 files are kept beside it.

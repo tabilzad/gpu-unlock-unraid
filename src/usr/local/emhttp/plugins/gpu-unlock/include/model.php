@@ -43,6 +43,10 @@ function gu_model(array $s): array
 
     $module_now = !empty($s['module_present']);
     $module_pending = !empty($s['pending_module_present']);
+    // Whether this plugin version pins a module for the kernel. When it does
+    // not, a fetch cannot help: the pin arrives with a plugin update.
+    $pinned_now = !empty($s['module_pinned']);
+    $pinned_pending = !empty($s['pending_module_pinned']);
     // An Unraid update replaces /boot/bzimage before the reboot: the next
     // boot runs the staged kernel, so its module is the one that counts.
     $next_kernel = $pending !== '' ? $pending : $kernel;
@@ -208,8 +212,10 @@ function gu_model(array $s): array
         $notices[] = ['tone' => 'info', 'text' => "gpu_unlock.targets=$targets on the kernel command line decides the cards, so the selection below is read-only. Remove it from the boot entry (Main, Flash, Syslinux Configuration) to choose here."];
     }
     if ($pending !== '' && !$module_pending) {
-        $notices[] = ['tone' => 'warn', 'text' => "An Unraid update is staged and the next boot runs kernel $pending. Its module is not on the flash drive yet: fetch it before you reboot, or that boot runs locked.",
-            'action' => ['fetch-pending', 'Fetch module', 'download', 'sm']];
+        $notices[] = $pinned_pending
+            ? ['tone' => 'warn', 'text' => "An Unraid update is staged and the next boot runs kernel $pending. Its module is not on the flash drive yet: fetch it before you reboot, or that boot runs locked.",
+                'action' => ['fetch-pending', 'Fetch module', 'download', 'sm']]
+            : ['tone' => 'warn', 'text' => "An Unraid update is staged and the next boot runs kernel $pending. This version of the plugin carries no checksum for its module, so it fetches none: update GPU Unlock on the Plugins page before you reboot, or that boot runs locked."];
     }
     if ($fw === 'incomplete' && !$job) {
         $notices[] = ['tone' => 'warn', 'text' => 'The firmware on the flash drive was generated for an earlier gpu_unlock and lacks '
@@ -282,21 +288,34 @@ function gu_model(array $s): array
     // ---- setup steps, in the order they have to happen ---------------------
     $steps = [];
 
+    // A plugin version fetches only the modules whose SHA-256 it carries, so
+    // a kernel it has no checksum for gets no Fetch button: the checksum
+    // comes with a plugin update.
+    $update_hint = 'A plugin update that adds a kernel is published within a day of its Unraid release: update GPU Unlock on the Plugins page.';
     if ($pending === '') {
-        $steps[] = $module_now
-            ? ['key' => 'module', 'title' => 'Kernel module', 'tone' => 'ok', 'text' => "gpu_unlock $mv for $kernel is on the flash drive."]
-            : ['key' => 'module', 'title' => 'Kernel module', 'tone' => 'warn',
-                'text' => "No module for $kernel on the flash drive. A build for every Unraid kernel appears on GitHub within a day of its release.",
+        if ($module_now) {
+            $steps[] = ['key' => 'module', 'title' => 'Kernel module', 'tone' => 'ok', 'text' => "gpu_unlock $mv for $kernel is on the flash drive."];
+        } elseif ($pinned_now) {
+            $steps[] = ['key' => 'module', 'title' => 'Kernel module', 'tone' => 'warn',
+                'text' => "No module for $kernel on the flash drive. The plugin downloads it and checks it against the SHA-256 this version carries.",
                 'actions' => [['fetch', 'Fetch module', 'download', 'primary']]];
+        } else {
+            $steps[] = ['key' => 'module', 'title' => 'Kernel module', 'tone' => 'warn',
+                'text' => "This version of the plugin carries no checksum for a module built for $kernel, so it fetches none. $update_hint"];
+        }
     } elseif ($module_pending) {
         $steps[] = ['key' => 'module', 'title' => 'Kernel module', 'tone' => 'ok',
             'text' => "gpu_unlock $mv is on the flash drive for $pending, the staged Unraid update the next boot runs"
                 . ($module_now ? ", and for $kernel." : '.')];
-    } else {
+    } elseif ($pinned_pending) {
         $steps[] = ['key' => 'module', 'title' => 'Kernel module', 'tone' => 'warn',
             'text' => "The next boot runs $pending (a staged Unraid update) and no module for it is on the flash drive"
                 . ($module_now ? ". The one for $kernel is there." : '.'),
             'actions' => [['fetch-pending', "Fetch module for $pending", 'download', 'primary']]];
+    } else {
+        $steps[] = ['key' => 'module', 'title' => 'Kernel module', 'tone' => 'warn',
+            'text' => "The next boot runs $pending (a staged Unraid update), and this version of the plugin carries no checksum for its module, so it fetches none"
+                . ($module_now ? ". The one for $kernel is there. " : '. ') . $update_hint];
     }
 
     $phases = [];

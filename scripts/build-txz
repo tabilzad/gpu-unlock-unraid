@@ -4,7 +4,8 @@
 #   build-txz [--version V] [--src DIR] [--out-dir DIR] [--slack-desc FILE]
 #
 # Prints the path of the package. The package is a plain Slackware .txz: the
-# src/ tree rooted at /, plus versions.env as the plugin's gpu-unlock.env and
+# src/ tree rooted at /, plus versions.env as the plugin's gpu-unlock.env,
+# modules.sha256 (the checksums of the published kernel modules) and
 # install/slack-desc, packed the way makepkg does (sorted names, "./" first,
 # no "./" prefix on the rest) so that installpkg, upgradepkg and removepkg
 # treat it exactly like a stock package.
@@ -61,6 +62,7 @@ done
 [ -f "$slack_desc" ] || die "slack-desc not found: $slack_desc"
 [ "$(grep -c "^$PLUGIN:" "$slack_desc")" -eq 11 ] || die "slack-desc must have exactly 11 '$PLUGIN:' lines"
 [ -f "$REPO_ROOT/versions.env" ] || die "versions.env not found"
+[ -f "$REPO_ROOT/modules.sha256" ] || die "modules.sha256 not found"
 
 pkg_version=${version//-/_}
 pkg_name="$PLUGIN-$pkg_version-noarch-1"
@@ -79,6 +81,9 @@ cp -R -- "$src/." "$tree/"
 find "$tree" -name .gitkeep -type f -delete
 plugin_dir="$tree/usr/local/emhttp/plugins/$PLUGIN"
 install -m 0644 -- "$REPO_ROOT/versions.env" "$plugin_dir/$PLUGIN.env"
+# The plugin fetches only the kernel modules listed here, and the plg pins
+# this package by SHA-256, so the list is part of what a release fixes.
+install -m 0644 -- "$REPO_ROOT/modules.sha256" "$plugin_dir/modules.sha256"
 
 # Strip CR from text files (grep -I treats NUL-containing files as binary).
 while IFS= read -r -d '' f; do

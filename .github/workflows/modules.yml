@@ -1,15 +1,23 @@
 name: Modules
 
-# Builds gpu_unlock.ko for Unraid kernels and publishes each build as a GitHub
-# release named after the kernel (6.18.58-Unraid, ...), which is where the
-# plugin's gpu-unlock-ctl fetches it from. Once a day the discover job
-# (scripts/discover-kernels) takes the kernels in kernels.txt, the kernel of
-# every current stable Unraid release (from Unraid's own release feed) and
-# every kernel ich777 has published a prepared tree for that is newer than the
-# newest one released here, and builds (at most a few per night) those that
-# have no module of the pinned MODULE_VERSION yet. A new Unraid release
-# therefore gets its module without anyone touching this repository. Manual
-# runs can name kernels and force a rebuild.
+# Builds gpu_unlock.ko for Unraid kernels, publishes each build in a GitHub
+# release named after the kernel (6.18.58-Unraid, ...), lists its SHA-256 in
+# modules.sha256 and cuts the plugin release that carries the new line to the
+# servers. The plugin fetches a module only when its own package lists the
+# module's SHA-256, so a kernel is served once that plugin release is out.
+#
+# Once a day the discover job (scripts/discover-kernels) takes the kernels in
+# kernels.txt, the kernel of every current stable Unraid release (from
+# Unraid's own release feed) and every kernel ich777 has published a prepared
+# tree for that is newer than the newest one released here, and builds (at
+# most a few per night) those that have no module of the pinned
+# MODULE_VERSION yet. A new Unraid release therefore gets its module, and the
+# plugin release for it, without anyone touching this repository. Manual runs
+# can name kernels.
+#
+# A published module is never rebuilt or replaced: its SHA-256 is in plugin
+# releases that are already installed. The build jobs only produce artifacts
+# and hold a read-only token; one publish job writes to the repository.
 #
 # Only GPL code is built here; no NVIDIA file is ever downloaded or published.
 
@@ -22,10 +30,6 @@ on:
         description: 'Kernels to build, comma-separated (e.g. 6.18.58-Unraid). Empty: every published kernel without a module yet.'
         required: false
         default: ''
-      force:
-        description: 'Rebuild even if the release already carries the module'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -52,13 +56,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_KERNELS: ${{ github.event.inputs.kernels }}
-          INPUT_FORCE: ${{ github.event.inputs.force }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           args=(--repo "$REPO")
           [ -z "$INPUT_KERNELS" ] || args+=(--kernels "$INPUT_KERNELS")
-          [ "$INPUT_FORCE" != true ] || args+=(--force)
           json=$(./scripts/discover-kernels "${args[@]}")
           echo "kernels=$json" >> "$GITHUB_OUTPUT"
 
@@ -68,8 +70,6 @@ jobs:
     if: needs.discover.outputs.kernels != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -86,24 +86,134 @@ jobs:
           KVER: ${{ matrix.kver }}
         run: ./scripts/build-module --kver "$KVER" --out dist/modules
 
-      - name: Publish to the kernel's release
+      - name: Hand the module to the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: module-${{ matrix.kver }}
+          path: dist/modules/
+          if-no-files-found: error
+          retention-days: 3
+
+  # The only job that writes: it publishes what the build jobs made, lists the
+  # SHA-256 of every published module that is not listed yet, and commits the
+  # list. It runs also when nothing was built, so a module that a failed run
+  # published without listing is listed the next night.
+  publish:
+    name: publish, list the SHA-256, tag the plugin release
+    needs: [discover, build]
+    if: ${{ !cancelled() && needs.discover.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      tag: ${{ steps.pin.outputs.tag }}
+    steps:
+      - name: Checkout main (with tags, to find the newest plugin release)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Publish the built modules
         env:
           GH_TOKEN: ${{ github.token }}
-          KVER: ${{ matrix.kver }}
           REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           mv=$(sed -n 's/^MODULE_VERSION=//p' versions.env)
           ref=$(sed -n 's/^UPSTREAM_REF=//p' versions.env)
-          if ! gh release view "$KVER" -R "$REPO" > /dev/null 2>&1; then
-            notes="gpu_unlock kernel module built for Unraid kernel \`$KVER\` from [Zagitta/gpu-unlock](https://github.com/Zagitta/gpu-unlock) at \`$ref\` (GPL-2.0-only), against the prepared tree from [ich777/unraid_kernel](https://github.com/ich777/unraid_kernel/releases/tag/$KVER).
-
-          The GPU Unlock plugin fetches \`gpu_unlock-<version>-$KVER.ko\` from here by itself. No NVIDIA file is published; the firmware is generated on your server."
-            gh release create "$KVER" -R "$REPO" --target "$GITHUB_SHA" --latest=false \
-              --title "Unraid kernel $KVER" --notes "$notes"
+          upstream=$(sed -n 's/^UPSTREAM_REPO=//p' versions.env)
+          : > published.txt
+          if ! gh run download "$RUN_ID" -R "$REPO" --pattern 'module-*' -D dist/artifacts; then
+            echo "::notice::this run built no module"
+            exit 0
           fi
-          gh release upload "$KVER" -R "$REPO" --clobber \
-            "dist/modules/gpu_unlock-$mv-$KVER.ko" \
-            "dist/modules/gpu_unlock-$mv-$KVER.ko.sha256" \
-            "dist/modules/gpu_unlock-$mv-$KVER.manifest.txt"
-          cat "dist/modules/gpu_unlock-$mv-$KVER.manifest.txt"
+          for ko in dist/artifacts/*/gpu_unlock-"$mv"-*-Unraid.ko; do
+            [ -f "$ko" ] || continue
+            dir=$(dirname "$ko")
+            name=$(basename "$ko" .ko)
+            kver=${name#"gpu_unlock-$mv-"}
+            [[ "$kver" =~ ^[0-9]+\.[0-9]+\.[0-9]+-Unraid$ ]] || { echo "::error::unexpected artifact $ko"; exit 1; }
+            (cd "$dir" && sha256sum -c "$name.ko.sha256" > /dev/null)
+            # Built from what main pins now, not from what it pinned when the run started.
+            grep -qx "module_version=$mv" "$dir/$name.manifest.txt"
+            grep -qx "upstream=$upstream@$ref" "$dir/$name.manifest.txt"
+            if gh release view "$kver" -R "$REPO" --json assets -q '.assets[].name' 2> /dev/null | grep -qx "$name.ko"; then
+              echo "::warning::$kver already has $name.ko: a published module is never replaced, this build is dropped"
+              continue
+            fi
+            if gh release view "$kver" -R "$REPO" > /dev/null 2>&1; then
+              # The kernel's release exists with the module of an earlier gpu_unlock version.
+              gh release upload "$kver" -R "$REPO" "$dir/$name.ko" "$dir/$name.ko.sha256" "$dir/$name.manifest.txt"
+            else
+              notes="gpu_unlock kernel module built for Unraid kernel \`$kver\` from [$upstream](https://github.com/$upstream) at \`$ref\` (GPL-2.0-only), against the prepared tree from [ich777/unraid_kernel](https://github.com/ich777/unraid_kernel/releases/tag/$kver).
+
+          The GPU Unlock plugin fetches \`gpu_unlock-<version>-$kver.ko\` from here and installs it only when its SHA-256 is the one listed in the plugin's own \`modules.sha256\`. No NVIDIA file is published; the firmware is generated on your server."
+              gh release create "$kver" -R "$REPO" --target "$GITHUB_SHA" --latest=false \
+                --title "Unraid kernel $kver" --notes "$notes" \
+                "$dir/$name.ko" "$dir/$name.ko.sha256" "$dir/$name.manifest.txt"
+            fi
+            printf '%s  %s\n' "$(sha256sum "$ko" | cut -d' ' -f1)" "$name.ko" >> published.txt
+            cat "$dir/$name.manifest.txt"
+          done
+
+      - name: List the SHA-256, commit, tag
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          added=$(./scripts/pin-modules --repo "$REPO")
+          # What this run uploaded is listed with the SHA-256 of the file it built.
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            grep -qxF "$line" modules.sha256 || { echo "::error::modules.sha256 does not list what this run published: $line"; exit 1; }
+          done < published.txt
+          rm -f published.txt
+          if git diff --quiet -- modules.sha256; then
+            echo "nothing new to list"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ./scripts/lint-pins
+          kernels=$(printf '%s' "$added" | tr '\n' ' ' | sed 's/ *$//')
+          # The commits carry the name of whoever made the newest plugin release.
+          latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1)
+          [ -n "$latest" ] || { echo "::error::no plugin release tag found"; exit 1; }
+          git config user.name "$(git log -1 --format=%an "$latest")"
+          git config user.email "$(git log -1 --format=%ae "$latest")"
+          if [ "$(git rev-parse "$latest^{commit}")" = "$(git rev-parse HEAD)" ]; then
+            # main is exactly the newest plugin release: the next patch release adds the kernels.
+            # shellcheck disable=SC2086 # one word per kernel
+            tag=$(./scripts/kernel-release --latest "$latest" $kernels)
+            git add modules.sha256 CHANGELOG.md
+            git commit -m "${tag#v}: gpu_unlock modules for $kernels"
+            git tag "$tag"
+            git push --atomic origin HEAD:main "refs/tags/$tag"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          else
+            # main holds changes that are not released yet, and a release of them
+            # is not this job's call. The list is committed; the next release carries it.
+            git add modules.sha256
+            git commit -m "List the gpu_unlock modules for $kernels"
+            git push origin HEAD:main
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "::warning::modules for $kernels are published and listed, but main is ahead of $latest, so no plugin release was cut. Servers on these kernels get the module with the next release: tag it when main is ready."
+          fi
+
+  # A tag pushed with the workflow's own token starts no workflow, so the
+  # release is run from here.
+  release:
+    name: plugin release
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.tag != '' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.publish.outputs.tag }}

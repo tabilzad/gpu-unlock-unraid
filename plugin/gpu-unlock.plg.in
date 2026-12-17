@@ -13,7 +13,9 @@
   - the kernel module (per kernel, from this repository's releases) and the
     firmware (generated locally with Docker) are fetched by gpu-unlock-ctl,
     which degrades gracefully and notifies; a failed <URL> at boot would
-    disable the whole plugin;
+    disable the whole plugin. The module is pinned all the same: the package
+    carries modules.sha256, the SHA-256 of the module for each kernel, and
+    gpu-unlock-ctl installs no other;
   - every inline step except the package install itself exits 0;
   - the unlock itself happens at boot through /boot/config/modprobe.d, not here.
 -->

@@ -3,7 +3,7 @@
 # a JSON list on stdout (the workflow writes it to $GITHUB_OUTPUT). Progress
 # and warnings go to stderr.
 #
-#   discover-kernels --repo OWNER/NAME [--kernels 6.18.60-Unraid,...] [--force]
+#   discover-kernels --repo OWNER/NAME [--kernels 6.18.60-Unraid,...]
 #
 # Without --kernels the list is the union of
 #   - kernels.txt (the releases kept built by hand),
@@ -15,10 +15,12 @@
 #   - every kernel ich777 has published a prepared tree for that is newer than
 #     the newest one released here (the release candidates and betas),
 # at or above MIN_KERNEL, minus the kernels whose release here already carries
-# the module of the pinned version (--force keeps them), the newest MAX_NEW of
-# them (a bounded amount of work per night; the rest follows on later nights).
-# With --kernels only that list is taken, uncapped. Needs gh (authenticated),
-# curl and jq.
+# the module of the pinned version, the newest MAX_NEW of them (a bounded
+# amount of work per night; the rest follows on later nights). With --kernels
+# only that list is taken, uncapped, and a kernel that already has its module
+# is still left out: a published module is never rebuilt, because its SHA-256
+# is in plugin releases that are already installed (modules.sha256). Needs gh
+# (authenticated), curl and jq.
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -35,7 +37,6 @@ die() {
 
 repo=""
 input=""
-force=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo)
@@ -45,10 +46,6 @@ while [ $# -gt 0 ]; do
     --kernels)
       input=${2:-}
       shift 2
-      ;;
-    --force)
-      force=1
-      shift
       ;;
     *) die "unknown argument '$1'" ;;
   esac
@@ -116,16 +113,14 @@ else
   done)
 fi
 
-if [ "$force" = 0 ]; then
-  list=$(printf '%s\n' "$list" | while read -r k; do
-    [ -n "$k" ] || continue
-    if gh release view "$k" -R "$repo" --json assets -q '.assets[].name' 2>/dev/null | grep -qx "gpu_unlock-$mv-$k.ko"; then
-      echo "::notice::$k already has gpu_unlock-$mv-$k.ko" >&2
-      continue
-    fi
-    echo "$k"
-  done)
-fi
+list=$(printf '%s\n' "$list" | while read -r k; do
+  [ -n "$k" ] || continue
+  if gh release view "$k" -R "$repo" --json assets -q '.assets[].name' 2>/dev/null | grep -qx "gpu_unlock-$mv-$k.ko"; then
+    echo "::notice::$k already has gpu_unlock-$mv-$k.ko" >&2
+    continue
+  fi
+  echo "$k"
+done)
 if [ -z "$input" ]; then
   list=$(printf '%s\n' "$list" | sed '/^$/d' | sort -V | tail -n "$MAX_NEW")
 fi

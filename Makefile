@@ -10,22 +10,22 @@ SHELL := /bin/bash
 PLUGIN     := gpu-unlock
 PLUGIN_DIR := src/usr/local/emhttp/plugins/$(PLUGIN)
 SH_FILES   := scripts/build-txz scripts/render-plg scripts/lint-plg scripts/lint-ca scripts/plugin-version scripts/discover-kernels \
-              scripts/dev-env scripts/build-module \
+              scripts/dev-env scripts/build-module scripts/pin-modules scripts/lint-pins scripts/kernel-release \
               src/usr/local/sbin/gpu-unlock-ctl $(PLUGIN_DIR)/scripts/lib.sh \
               $(PLUGIN_DIR)/scripts/post-install $(PLUGIN_DIR)/scripts/remove \
               $(PLUGIN_DIR)/hook/pre-nvidia.sh $(PLUGIN_DIR)/docker/firmware-gen.sh \
-              tests/run.sh tests/lib.sh tests/test-hook.sh tests/test-ctl.sh tests/test-pkg.sh tests/test-page.sh tests/preview.sh
+              tests/run.sh tests/lib.sh tests/test-hook.sh tests/test-ctl.sh tests/test-pkg.sh tests/test-page.sh tests/test-pins.sh tests/preview.sh
 PHP_FILES  := $(shell find src tests -name '*.php' | sort) scripts/lint-escaping
 JS_FILES   := $(shell find src -name '*.js' | sort)
 PAGE_FILES := $(shell find src -name '*.page' | sort)
 KVER       ?= 6.18.58-Unraid
 
-.PHONY: check lint test build module firmware-gen fmt lint-shell lint-php lint-escaping lint-js lint-plg lint-ca lint-workflows
+.PHONY: check lint test build module firmware-gen fmt lint-shell lint-php lint-escaping lint-js lint-plg lint-ca lint-pins lint-workflows
 
 check: lint test
 	@echo "check: ok"
 
-lint: lint-shell lint-php lint-escaping lint-js lint-plg lint-ca lint-workflows
+lint: lint-shell lint-php lint-escaping lint-js lint-plg lint-ca lint-pins lint-workflows
 	@echo "lint: ok"
 
 lint-shell:
@@ -63,6 +63,10 @@ lint-plg:
 lint-ca: lint-plg
 	./scripts/lint-ca --plg .tmp/lint/$(PLUGIN).plg
 
+# modules.sha256, the checksums of the published kernel modules.
+lint-pins:
+	./scripts/lint-pins
+
 lint-workflows:
 	@if command -v actionlint > /dev/null 2>&1; then echo "actionlint"; actionlint; else echo "lint-workflows: actionlint not installed, skipped"; fi
 
@@ -90,7 +94,7 @@ module:
 # The on-box firmware generator, built and run here as a check (needs Docker
 # on the host). Keeps the NVIDIA inputs in .inputs/ between runs.
 firmware-gen:
-	docker build --pull -t $(PLUGIN)/firmware-gen:dev \
+	docker build -t $(PLUGIN)/firmware-gen:dev \
 	  --build-arg "UPSTREAM_REPO=$$(sed -n 's/^UPSTREAM_REPO=//p' versions.env)" \
 	  --build-arg "UPSTREAM_REF=$$(sed -n 's/^UPSTREAM_REF=//p' versions.env)" \
 	  --build-arg "NV_INSTALLER_SHA256=$$(sed -n 's/^NV_INSTALLER_SHA256=//p' versions.env)" \

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# kernel-release: prepare the plugin release that adds kernels to modules.sha256.
+#
+#   kernel-release --latest v0.5.0 [--date YYYY-MM-DD] [--changelog FILE] KERNEL...
+#
+# The Modules workflow runs it after it has published the modules for new
+# Unraid kernels and listed their SHA-256. A plugin release is what carries
+# the list to the servers, so each batch of kernels gets one: the next patch
+# version after --latest (the newest release tag), with a changelog section
+# that names the kernels. Prints the new tag (v0.5.1) on stdout.
+#
+# Nothing is committed or tagged here.
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+readonly REPO_ROOT
+
+die() {
+  printf 'kernel-release: %s\n' "$*" >&2
+  exit 1
+}
+
+latest=""
+date=$(date -u +%Y-%m-%d)
+changelog="$REPO_ROOT/CHANGELOG.md"
+kernels=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --latest)
+      latest=${2:-}
+      shift 2
+      ;;
+    --date)
+      date=${2:-}
+      shift 2
+      ;;
+    --changelog)
+      changelog=${2:-}
+      shift 2
+      ;;
+    -*) die "unknown argument '$1'" ;;
+    *)
+      kernels+=("$1")
+      shift
+      ;;
+  esac
+done
+[[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "--latest must be a release tag like v0.5.0, got '$latest'"
+next="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+[[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--date must be YYYY-MM-DD, got '$date'"
+[ "${#kernels[@]}" -gt 0 ] || die "name at least one kernel"
+for k in "${kernels[@]}"; do
+  [[ "$k" =~ ^[0-9]+\.[0-9]+\.[0-9]+-Unraid$ ]] || die "not an Unraid kernel version: '$k'"
+done
+[ -f "$changelog" ] || die "$changelog not found"
+grep -q '^## \[' "$changelog" || die "$changelog has no release section to insert before"
+if grep -q "^## \[$next\]" "$changelog"; then
+  die "$changelog already has a section for $next"
+fi
+
+section=$(
+  printf '## [%s] - %s\n\n### Added\n\n' "$next" "$date"
+  for k in "${kernels[@]}"; do
+    # shellcheck disable=SC2016 # the backticks are Markdown
+    printf -- '- Unraid kernel %s: the SHA-256 of its gpu_unlock module is in\n  `modules.sha256`, so the plugin fetches the module for it.\n' "$k"
+  done
+)
+
+tmp=$(mktemp -- "$(dirname -- "$changelog")/.kernel-release.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+# Insert the section before the first release section.
+SECTION=$section awk '!done && /^## \[/ { print ENVIRON["SECTION"]; print ""; done = 1 } { print }' "$changelog" >"$tmp"
+cat -- "$tmp" >"$changelog"
+printf 'v%s\n' "$next"

@@ -3,7 +3,9 @@
 #
 # Every test runs the real scripts against a fake root (ROOT prefix, see
 # scripts/lib.sh) with GU_TEST_MODE=1, a stub notify, a fake /proc/cmdline,
-# fake PCI devices and a file:// release base.
+# fake PCI devices, a file:// release base and its own modules.sha256 (the
+# list of module checksums a plugin release carries), empty until fake_pin or
+# fake_release adds to it.
 # shellcheck disable=SC2034 # sourced library
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -65,6 +67,8 @@ setup_root() {
   mkdir -p "$ROOT"/{boot/config/plugins,boot/config/modprobe.d,proc,run,sys/bus/pci/devices,sys/module,lib/firmware,usr/local/emhttp/webGui/scripts,usr/local/sbin,var/log,tmp}
   cp -R "$REPO/src/." "$ROOT/"
   cp "$REPO/versions.env" "$ROOT/usr/local/emhttp/plugins/gpu-unlock/gpu-unlock.env"
+  PINS="$ROOT/usr/local/emhttp/plugins/gpu-unlock/modules.sha256"
+  printf '# test pins\n' >"$PINS"
   chmod +x "$ROOT"/usr/local/sbin/gpu-unlock-ctl "$ROOT"/usr/local/emhttp/plugins/gpu-unlock/scripts/* \
     "$ROOT"/usr/local/emhttp/plugins/gpu-unlock/hook/* "$ROOT"/usr/local/emhttp/plugins/gpu-unlock/docker/*.sh
   printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/notify.log"\n' "$ROOT" >"$ROOT/usr/local/emhttp/webGui/scripts/notify"
@@ -96,19 +100,43 @@ fake_bzimage() {
   printf '%s (root@dev) #1 SMP PREEMPT_DYNAMIC Mon Jan 1 00:00:00 UTC 2026' "$1" | dd of="$f" bs=1 seek=768 conv=notrunc 2>/dev/null
 }
 
-# fake_release KVER [bad]: publish a module for KVER under a file:// release base.
+# fake_module KVER FILE: the bytes of the module "built" for KVER.
+fake_module() {
+  local name="gpu_unlock-$MV-$1"
+  if [ -s "$REPO/dist/modules/$name.ko" ]; then
+    cp "$REPO/dist/modules/$name.ko" "$2"
+  else
+    printf 'not a real module for %s\n' "$1" >"$2"
+  fi
+}
+
+# fake_pin KVER: list the SHA-256 of KVER's module in the plugin's
+# modules.sha256, as a plugin release that knows the kernel carries it.
+fake_pin() {
+  local name="gpu_unlock-$MV-$1.ko" tmp
+  grep -q "  $name\$" "$PINS" && return 0
+  tmp=$(mktemp "${TMPDIR:-/tmp}/gu-pin.XXXXXX")
+  fake_module "$1" "$tmp"
+  printf '%s  %s\n' "$(sha256sum "$tmp" | cut -d' ' -f1)" "$name" >>"$PINS"
+  rm -f "$tmp"
+}
+
+# fake_release KVER [replaced|unpinned]: publish a module for KVER under a
+# file:// release base, the way the Modules workflow does, and list it in the
+# plugin's modules.sha256.
+#   replaced: the listed module was swapped for other bytes after the plugin
+#             release, together with the release's own .sha256 file (what
+#             someone who can write to the release is able to do);
+#   unpinned: published, but this plugin release does not list it.
 fake_release() {
   local base="$ROOT/releases" dir name
   dir="$base/$1"
   name="gpu_unlock-$MV-$1"
   mkdir -p "$dir"
-  if [ -s "$REPO/dist/modules/$name.ko" ]; then
-    cp "$REPO/dist/modules/$name.ko" "$dir/$name.ko"
-  else
-    printf 'not a real module for %s\n' "$1" >"$dir/$name.ko"
-  fi
+  fake_module "$1" "$dir/$name.ko"
+  [ "${2:-}" = unpinned ] || fake_pin "$1"
+  [ "${2:-}" != replaced ] || printf 'something else\n' >>"$dir/$name.ko"
   (cd "$dir" && sha256sum "$name.ko" >"$name.ko.sha256")
-  [ "${2:-}" != bad ] || sed -i 's/^./0/' "$dir/$name.ko.sha256"
   printf 'kernel=%s\nmodule_version=%s\n' "$1" "$MV" >"$dir/$name.manifest.txt"
   mkdir -p "$ROOT/boot/config/plugins/gpu-unlock"
   printf 'RELEASE_BASE="file://%s"\n' "$base" >"$ROOT/boot/config/plugins/gpu-unlock/gpu-unlock.cfg"

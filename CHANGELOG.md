@@ -3,6 +3,51 @@
 All notable changes to the GPU Unlock plugin for Unraid. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-17
+
+### Security
+
+- The plugin release now pins the kernel module
+  ([#4](https://github.com/tabilzad/gpu-unlock-unraid/issues/4), from the
+  Community Applications review). A downloaded module used to be checked
+  against the `.sha256` file beside it in the same GitHub release. That
+  shows the download is intact, not that it is the module that was
+  published: whoever can replace the one can replace the other. Every plugin
+  release now carries `modules.sha256`, the SHA-256 of the module published
+  for each kernel, inside the package the plg pins.
+  - `gpu-unlock-ctl` fetches a module only for a kernel in that list and
+    installs the download only when its bytes have the listed SHA-256.
+    Nothing else is read from the release: the manifest on the flash drive
+    is written by the plugin.
+  - At install, at every boot and daily, a module on the flash drive that is
+    not the listed one is removed, so the boot rule cannot load one that an
+    earlier version accepted on weaker grounds. The modules 0.4.1 fetched
+    from this repository are the listed ones and stay.
+  - `RELEASE_BASE` in the settings file names a mirror and nothing more: the
+    module from it has to match the list.
+- The firmware generator's base image is pinned by digest, and the image is
+  built without asking the registry for a newer one.
+
+### Changed
+
+- A new Unraid kernel now arrives as a plugin update. The Modules workflow
+  publishes the module, adds its SHA-256 to `modules.sha256` and cuts the
+  next patch release by itself, normally within a day of the Unraid release.
+  **Update GPU Unlock before you reboot into an Unraid update.** When the
+  installed version does not list the staged or the running kernel, the
+  page, `status` and a notification say so and ask for the plugin update
+  instead of offering a fetch that cannot work.
+- A published module is never rebuilt or replaced. The workflow's build jobs
+  hold a read-only token and one job publishes; its `force` input is gone.
+- `status --json` reports `module_pinned` and `pending_module_pinned`.
+  `gpu-unlock-ctl fetch` exits 2 for a kernel the plugin version does not
+  list.
+
+### Removed
+
+- Modules built by another repository: `RELEASE_BASE` pointing at a fork's
+  own builds no longer works, because they are not in the list.
+
 ## [0.4.1] - 2026-11-14
 
 ### Fixed

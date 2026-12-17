@@ -18,7 +18,14 @@ ARG UPSTREAM_REF=0532473b4b105ed216948ed9c5aaeab0fa5c734f
 ARG NV_INSTALLER_SHA256=e084451db730a6df29d3d74f655749c4d236e3c945f7d94b5205e84318fe2f90
 ARG NV_SOURCE_SHA256=7e118923c7a23edc36114d63273a46e3e04e9af98695a42203e7ac2dfe9fc1dc
 
-FROM python:3.12-alpine
+# The base image is pinned by digest (the multi-platform index of
+# python:3.12-alpine on 2026-12-17), so the image built on a server starts
+# from the same bytes that were reviewed. To move it:
+#   docker buildx imagetools inspect python:3.12-alpine
+# The apk packages below come from that image's Alpine release at build time
+# and are not pinned: Alpine drops a package version from its repository when
+# it publishes the next one, so a pinned version would stop building.
+FROM python:3.12-alpine@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8
 ARG UPSTREAM_REPO
 ARG UPSTREAM_REF
 ARG NV_INSTALLER_SHA256

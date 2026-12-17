@@ -28,6 +28,10 @@ MODULES_DIR="$FLASH_DIR/modules"
 FIRMWARE_DIR="$FLASH_DIR/firmware"
 CFG_FILE="$FLASH_DIR/$PLUGIN.cfg"
 ENV_FILE="$EMHTTP_DIR/$PLUGIN.env"
+# The SHA-256 of the module published for each kernel (the repository's
+# modules.sha256, shipped inside the package the plg pins). A module that is
+# not listed here is neither fetched nor kept.
+PINS_FILE="$EMHTTP_DIR/modules.sha256"
 CRON_FILE="$FLASH_DIR/$PLUGIN.cron"
 DISABLED_MARKER="$FLASH_DIR/disabled"
 TARGETS_FILE="$FLASH_DIR/targets"
@@ -175,12 +179,34 @@ module_path() {
   printf '%s' "$MODULES_DIR/$1/gpu_unlock.ko"
 }
 
-# module_ok KVER: the module for KVER is present, verified, and of the pinned version.
+# pinned_sha256 KVER: the SHA-256 this plugin release pins for the module of
+# the pinned version built for KVER; nothing when it pins none.
+pinned_sha256() {
+  awk -v name="gpu_unlock-$MODULE_VERSION-$1.ko" \
+    '$2 == name && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { print $1; exit }' "$PINS_FILE" 2>/dev/null
+}
+
+# module_pinned KVER: this plugin release can fetch a module for KVER.
+module_pinned() {
+  [ -n "$(pinned_sha256 "$1")" ]
+}
+
+# module_matches_pin KVER: the module on the flash drive for KVER is the one
+# this plugin release pins, byte for byte.
+module_matches_pin() {
+  local pin
+  pin=$(pinned_sha256 "$1")
+  [ -n "$pin" ] && [ "$(sha256sum "$MODULES_DIR/$1/gpu_unlock.ko" 2>/dev/null | cut -d' ' -f1)" = "$pin" ]
+}
+
+# module_ok KVER: the module for KVER is present, intact, of the pinned
+# version, and the one this plugin release pins.
 module_ok() {
   local dir="$MODULES_DIR/$1"
   [ -r "$dir/gpu_unlock.ko" ] && [ -r "$dir/SHA256SUMS" ] || return 1
   (cd "$dir" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || return 1
-  [ "$(sed -n 's/^module_version=//p' "$dir/manifest.txt" 2>/dev/null)" = "$MODULE_VERSION" ]
+  [ "$(sed -n 's/^module_version=//p' "$dir/manifest.txt" 2>/dev/null)" = "$MODULE_VERSION" ] || return 1
+  module_matches_pin "$1"
 }
 
 # firmware_missing [DIR]: the files the module loads that DIR (default: the

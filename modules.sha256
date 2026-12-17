@@ -1,0 +1,29 @@
+# The gpu_unlock kernel modules this plugin release may load: the SHA-256 of
+# the module published for each Unraid kernel (sha256sum format).
+#
+# gpu-unlock-ctl fetches a module only when its kernel is listed here, and
+# installs the download only when its bytes have the SHA-256 listed. The file
+# ships inside the plugin package, which the plg pins by SHA-256, so a
+# release fixes exactly which module each kernel gets. The release a module
+# is downloaded from cannot change that: its own .sha256 file is not read.
+#
+# Lines are added by the Modules workflow (scripts/pin-modules) when it
+# publishes the module for a new kernel, together with a plugin release that
+# carries the new line to the servers. A line is never changed: a published
+# module is never rebuilt or replaced. A new gpu_unlock version
+# (MODULE_VERSION in versions.env) starts from an empty list.
+#
+# Check the list against the published files:  scripts/pin-modules --repo tabilzad/gpu-unlock-unraid --verify
+
+10097312b5b0d5ef31e7e770e79924ec3b4c86d8332f7a5f7932868101a118d2  gpu_unlock-2.0.0-6.12.24-Unraid.ko
+756d7e7d0944e068bcdf61ff6f5f0a63858e511583d46f7d05616c25ea9d35b7  gpu_unlock-2.0.0-6.12.54-Unraid.ko
+990b745dc38f6327d63d4d5f9ff229dd1d039490a243ebd0ce72cec25455e2ef  gpu_unlock-2.0.0-6.12.98-Unraid.ko
+2b469e0eb6f82d9403633936cca04bb5e5e1be0bd53ad7d361f6374a7a7f5232  gpu_unlock-2.0.0-6.18.29-Unraid.ko
+bcc1b4dd11975d1597ab31940da555572ce2775796d08638fe0a73f4e36fe612  gpu_unlock-2.0.0-6.18.33-Unraid.ko
+1ed6496ebc134211c057f35ea6b8a7da4b99673000af5717037af6582ce184d4  gpu_unlock-2.0.0-6.18.38-Unraid.ko
+e6b949b57bd5e3a46c73f8fbe5fbe2e9e838ad0c0bb1f921eb9b188f920fbb3f  gpu_unlock-2.0.0-6.18.54-Unraid.ko
+d1d5306a70adae6bfafdeb9dae56c5e982e6bcbac2ca807f575fe633c9c06fac  gpu_unlock-2.0.0-6.18.58-Unraid.ko
+a27866759aed161b72b523b2b83ce76f6b2cce6dce929a5234061ba333e4d507  gpu_unlock-2.0.0-6.18.59-Unraid.ko
+5af67943e3f1ea95a747756024fabc399e8505f0d9c1ef1d40eb9ab73f07fc9f  gpu_unlock-2.0.0-6.18.60-Unraid.ko
+a74001258e46198a923a324f4e57ea394e36b679b822f9e5c4b828a54f05c60d  gpu_unlock-2.0.0-6.18.64-Unraid.ko
+f60058baa821f36e90da12f2337549b3f1b89f5370f71bf0ea2b26431d01399d  gpu_unlock-2.0.0-6.18.67-Unraid.ko

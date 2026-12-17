@@ -7,7 +7,7 @@
 #   gpu-unlock-ctl check [--quiet]      fetch the module for the running and the staged kernel, notify
 #   gpu-unlock-ctl check --staged       the same for a staged Unraid update only (cron, every minute)
 #   gpu-unlock-ctl retry                keep fetching a missing module for an hour (post-install, in the background)
-#   gpu-unlock-ctl fetch [KVER] [--force]   download one kernel's module from the GitHub release
+#   gpu-unlock-ctl fetch [KVER] [--force]   download one kernel's module and check it against the pinned SHA-256
 #   gpu-unlock-ctl firmware [--cache DIR] [--background]   generate the firmware with Docker
 #   gpu-unlock-ctl firmware import DIR  take firmware generated elsewhere (gpu-unlock/<nv>/*.bin)
 #   gpu-unlock-ctl targets [show | set all|ADDR,... | clear | release ADDR|all]   the cards to unlock; release: try a held-back card again
@@ -46,31 +46,42 @@ download() {
   curl -fsSL --retry 1 --connect-timeout 10 --max-time 120 --proto "$proto" -o "$2" "$1"
 }
 
-# fetch_module KVER [force]: 0 when the module is present afterwards.
+# fetch_module KVER [force]: 0 when the module is present afterwards, 2 when
+# this plugin release pins no module for KVER (nothing is downloaded then), 1
+# for every other failure.
+#
+# The module is code for the kernel, so the only one accepted is the one whose
+# SHA-256 this plugin release carries in modules.sha256, inside the package
+# the plg pins. Where the bytes come from does not matter: RELEASE_BASE in
+# the settings file names a mirror, and nothing downloaded from it is trusted
+# beyond the bytes of the module itself.
 fetch_module() {
-  local kver=$1 force=${2:-0} base name url tmp expected actual vermagic
+  local kver=$1 force=${2:-0} base name url tmp pin actual vermagic
   valid_kver "$kver" || die "not an Unraid kernel version: $kver"
   [ -n "$MODULE_VERSION" ] || die "gpu-unlock.env is missing; reinstall the plugin"
   if [ "$force" = 0 ] && module_ok "$kver"; then
     echo "module $MODULE_VERSION for $kver is already on the flash drive"
     return 0
   fi
+  pin=$(pinned_sha256 "$kver")
+  if [ -z "$pin" ]; then
+    log warning "this plugin version pins no gpu_unlock $MODULE_VERSION module for $kver, so none is fetched; update the plugin (a version that adds a kernel follows within a day of its Unraid release)"
+    return 2
+  fi
   base=$(cfg_get RELEASE_BASE "$RELEASE_BASE_DEFAULT")
   name="gpu_unlock-$MODULE_VERSION-$kver"
   url="$base/$kver/$name.ko"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/gpu-unlock.XXXXXX") || die "mktemp failed"
   echo "fetching $url"
-  if ! download "$url" "$tmp/gpu_unlock.ko" || ! download "$url.sha256" "$tmp/sha256"; then
+  if ! download "$url" "$tmp/gpu_unlock.ko"; then
     rm -rf "$tmp"
-    log warning "no module $MODULE_VERSION published for $kver (or no network): $url"
+    log warning "could not download the module for $kver (no network?): $url"
     return 1
   fi
-  download "${url%.ko}.manifest.txt" "$tmp/manifest.txt" >/dev/null 2>&1 || true
-  expected=$(cut -d' ' -f1 "$tmp/sha256")
   actual=$(sha256sum "$tmp/gpu_unlock.ko" | cut -d' ' -f1)
-  if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || [ "$expected" != "$actual" ]; then
+  if [ "$actual" != "$pin" ]; then
     rm -rf "$tmp"
-    log err "checksum mismatch for $url; not installed"
+    log err "the file at $url is not the module this plugin version pins for $kver (SHA-256 $actual, pinned $pin); not installed"
     return 1
   fi
   if command -v modinfo >/dev/null 2>&1; then
@@ -81,9 +92,9 @@ fetch_module() {
       return 1
     fi
   fi
-  [ -s "$tmp/manifest.txt" ] || printf 'kernel=%s\nmodule_version=%s\n' "$kver" "$MODULE_VERSION" >"$tmp/manifest.txt"
-  grep -q "^module_version=$MODULE_VERSION\$" "$tmp/manifest.txt" || printf 'module_version=%s\n' "$MODULE_VERSION" >>"$tmp/manifest.txt"
-  printf 'source=%s\nfetched=%s\n' "$url" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$tmp/manifest.txt"
+  # Written here, not downloaded: nothing but the module comes from the release.
+  printf 'kernel=%s\nmodule_version=%s\nsha256=%s\nsource=%s\nfetched=%s\n' \
+    "$kver" "$MODULE_VERSION" "$pin" "$url" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp/manifest.txt"
   (cd "$tmp" && sha256sum gpu_unlock.ko manifest.txt >SHA256SUMS)
   mkdir -p "$MODULES_DIR"
   rm -rf "${MODULES_DIR:?}/$kver"
@@ -101,6 +112,25 @@ fetch_module() {
 # check: running kernel, staged kernel, firmware; notifications
 # ---------------------------------------------------------------------------
 
+# drop_unpinned_modules: remove every module on the flash drive that is not
+# the one this plugin release pins for its kernel: one an earlier plugin
+# version fetched when only the release's own checksum file vouched for it,
+# one of another gpu_unlock version, or one that was changed. The boot rule
+# loads whatever is on the flash drive for the running kernel, so what stays
+# there has to be pinned. A removed module that is pinned is fetched again by
+# the check that follows.
+drop_unpinned_modules() {
+  local d k
+  for d in "$MODULES_DIR"/*/; do
+    [ -d "$d" ] || continue
+    k=$(basename "$d")
+    module_matches_pin "$k" && continue
+    if rm -rf "${MODULES_DIR:?}/$k"; then
+      log warning "removed the module for $k from the flash drive: it is not the one this plugin version pins"
+    fi
+  done
+}
+
 # fetch_missing QUIET KVER...: fetch the module of every kernel named that has
 # none on the flash drive, and tell the user. The notifications are the same
 # whoever calls: check, its two cron entries, the retry after a boot. Returns 1
@@ -114,7 +144,22 @@ fetch_missing() {
       [ "$quiet" = 1 ] || echo "module $MODULE_VERSION for $k: present"
       continue
     fi
-    if [ "$quiet" = 1 ]; then (fetch_module "$k") >/dev/null 2>&1 && fetched=0 || fetched=1; else (fetch_module "$k") && fetched=0 || fetched=1; fi
+    fetched=0
+    if [ "$quiet" = 1 ]; then (fetch_module "$k") >/dev/null 2>&1 || fetched=$?; else (fetch_module "$k") || fetched=$?; fi
+    if [ "$fetched" = 2 ]; then
+      # No pin: only a plugin update brings one, and its install runs this
+      # check again. Nothing was downloaded.
+      problems=1
+      { mkdir -p "$RUN_DIR" && : >"$RUN_DIR/fetch-failed-$k"; } 2>/dev/null || true
+      if [ "$k" = "$running" ]; then
+        notify_once "nomodule-$k" warning "GPU Unlock: update the plugin for kernel $k" \
+          "This version of GPU Unlock carries no checksum for a gpu_unlock $MODULE_VERSION module built for $k, so it fetches none and the unlock does not run on this kernel. A plugin update that adds a kernel is published within a day of its Unraid release: update GPU Unlock on the Plugins page, then power the server off fully and start it."
+      else
+        notify_once "nomodule-$k" warning "GPU Unlock: update the plugin before you reboot" \
+          "An Unraid update is staged and the next boot runs kernel $k. This version of GPU Unlock carries no checksum for a module built for it, so it fetches none and that boot would run locked. A plugin update that adds a kernel is published within a day of its Unraid release: update GPU Unlock on the Plugins page first."
+      fi
+      continue
+    fi
     if [ "$fetched" = 0 ]; then
       rm -f "$RUN_DIR/fetch-failed-$k"
       if [ "$k" = "$running" ]; then
@@ -130,7 +175,7 @@ fetch_missing() {
       # again every half hour, not every minute.
       { mkdir -p "$RUN_DIR" && : >"$RUN_DIR/fetch-failed-$k"; } 2>/dev/null || true
       notify_once "nomodule-$k" warning "GPU Unlock: no module for kernel $k" \
-        "The module for $k could not be fetched, so the unlock does not run on that kernel: either no gpu_unlock $MODULE_VERSION build is published for it yet (builds appear at $RELEASES_PAGE within a day of a new Unraid release) or the download failed, for example without network early in the boot. The plugin keeps trying; click Check now in Settings, User Utilities, GPU Unlock, or run gpu-unlock-ctl check, to try at once."
+        "The module for $k could not be fetched, so the unlock does not run on that kernel: the download from $RELEASES_PAGE failed, for example without network early in the boot, or the file there is not the one this plugin version pins. The plugin keeps trying; click Check now in Settings, User Utilities, GPU Unlock, or run gpu-unlock-ctl check, to try at once."
     fi
   done
   return "$problems"
@@ -141,8 +186,8 @@ fetch_missing() {
 # check --staged: the other cron entry, every minute. It reads the kernel
 # version of /boot/bzimage and does nothing more unless an Unraid update is
 # staged whose module is missing, so that an update followed by a reboot a few
-# minutes later still carries the unlock over. A kernel whose fetch failed (no
-# build published yet) is tried again every half hour.
+# minutes later still carries the unlock over. A kernel whose fetch failed, or
+# that this plugin version pins no module for, is tried again every half hour.
 check_cmd() {
   local quiet=0 staged=0 a running pending problems=0 fw stamp
   for a in "$@"; do
@@ -165,6 +210,7 @@ check_cmd() {
     fetch_missing 1 "$pending"
     return $?
   fi
+  drop_unpinned_modules
   # shellcheck disable=SC2086 # one or two kernel versions, never empty
   fetch_missing "$quiet" $running $pending || problems=1
   fw=$(firmware_state)
@@ -205,9 +251,11 @@ check_cmd() {
 # background when the fetch during the plugin phase of a boot failed, which it
 # does whenever the network is not up yet at that point (the download is
 # 120 KB, so the first boot into a new kernel can still end with the module
-# on the flash drive and one notification asking for a power cycle).
+# on the flash drive and one notification asking for a power cycle). It stops
+# as soon as nothing it could fetch is missing: a kernel this plugin version
+# pins no module for needs a plugin update, not another attempt.
 retry_cmd() {
-  local delays="30 60 120 300 600 900 1800" d running pending
+  local delays="30 60 120 300 600 900 1800" d running pending k left
   # GU_RETRY_DELAYS: test suite only.
   [ "$test_mode" = 1 ] && delays=${GU_RETRY_DELAYS-$delays}
   mkdir -p "$RUN_DIR"
@@ -226,6 +274,15 @@ retry_cmd() {
       rm -f "$RETRY_PID"
       echo "every module is on the flash drive"
       return 0
+    fi
+    left=0
+    for k in $running $pending; do
+      if ! module_ok "$k" && module_pinned "$k"; then left=1; fi
+    done
+    if [ "$left" = 0 ]; then
+      rm -f "$RETRY_PID"
+      echo "nothing left to fetch: the missing module needs a plugin update"
+      return 1
     fi
   done
   rm -f "$RETRY_PID"
@@ -258,7 +315,7 @@ firmware_generate() {
   fi
   if [ "$build" = 1 ]; then
     echo "building $image from $EMHTTP_DIR/docker (upstream $UPSTREAM_REPO@${UPSTREAM_REF:0:12})"
-    docker build --pull -t "$image" \
+    docker build -t "$image" \
       --build-arg "UPSTREAM_REPO=$UPSTREAM_REPO" --build-arg "UPSTREAM_REF=$UPSTREAM_REF" \
       --build-arg "NV_INSTALLER_SHA256=$(env_get NV_INSTALLER_SHA256)" \
       --build-arg "NV_SOURCE_SHA256=$(env_get NV_SOURCE_SHA256)" \
@@ -453,6 +510,12 @@ status_json() {
   pending_ok=false
   [ -n "$pending" ] && module_ok "$pending" && pending_ok=true
   printf '"pending_module_present":%s,' "$pending_ok"
+  # Whether this plugin version pins a module for the kernel at all: when it
+  # does not, fetching cannot help and the page asks for a plugin update.
+  printf '"module_pinned":%s,' "$(json_bool module_pinned "$running")"
+  pending_ok=false
+  [ -n "$pending" ] && module_pinned "$pending" && pending_ok=true
+  printf '"pending_module_pinned":%s,' "$pending_ok"
   printf '"modules":'
   first=1
   printf '['
@@ -533,6 +596,17 @@ status_json() {
   printf '}\n'
 }
 
+# module_word KVER: the state of KVER's module in one phrase.
+module_word() {
+  if module_ok "$1"; then
+    echo present
+  elif module_pinned "$1"; then
+    echo "MISSING (gpu-unlock-ctl fetch $1)"
+  else
+    echo "MISSING (this plugin version pins none for it: update the plugin)"
+  fi
+}
+
 status_text() {
   local running pending targets line name chip held flag
   running=$(running_kernel)
@@ -540,9 +614,9 @@ status_text() {
   [ "$pending" = "$running" ] && pending=""
   targets=$(effective_targets)
   echo "=== gpu-unlock plugin $(plugin_version), module $MODULE_VERSION, firmware $NV ==="
-  echo "running kernel: $running  module: $(module_ok "$running" && echo present || echo MISSING)"
+  echo "running kernel: $running  module: $(module_word "$running")"
   if [ -n "$pending" ]; then
-    echo "staged kernel:  $pending  module: $(module_ok "$pending" && echo present || echo MISSING)"
+    echo "staged kernel:  $pending  module: $(module_word "$pending")"
   fi
   case "$(firmware_state)" in
     present) echo "firmware:       present" ;;

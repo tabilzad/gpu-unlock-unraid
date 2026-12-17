@@ -46,6 +46,7 @@ check('kib: MB, GB, unknown', gu_kib(153600) === '150 MB' && gu_kib(2097152) ===
 $base = [
     'plugin_version' => '2026.11.06.1', 'module_version' => '2.0.0', 'nv' => '610.43.03',
     'kernel' => '6.18.58-Unraid', 'pending_kernel' => '', 'module_present' => true, 'pending_module_present' => false,
+    'module_pinned' => true, 'pending_module_pinned' => false,
     'firmware_state' => 'present', 'firmware_present' => true, 'firmware_files' => 16, 'firmware_missing' => [],
     'hook_installed' => true, 'hook_conflict' => '', 'disabled' => false, 'safe_mode' => false,
     'targets' => '0000:01:00.0', 'targets_source' => 'file', 'module_loaded' => false, 'nvidia_loaded' => true,
@@ -58,9 +59,20 @@ check('model: everything in place is ready', $m['ready'] === true && $m['headlin
 check('model: five steps, the power cycle is the one to act on', count($m['steps']) === 5 && $m['steps'][4]['current'] === true && $m['steps'][4]['tone'] === 'info');
 check('model: before the first boot a chosen card waits for it', $m['rows'][0]['result']['label'] === 'at the next boot' && $m['rows'][0]['chosen'] === true);
 
-$m = gu_model(['pending_kernel' => '6.18.70-Unraid'] + $base);
+$m = gu_model(['pending_kernel' => '6.18.70-Unraid', 'pending_module_pinned' => true] + $base);
 check('model: a staged kernel without a module blocks the next boot', $m['ready'] === false && str_contains($m['headline']['text'], '6.18.70-Unraid')
     && $m['steps'][0]['actions'][0][0] === 'fetch-pending' && $m['steps'][0]['current'] === true);
+// The plugin version lists no checksum for the staged kernel's module: a
+// fetch cannot help, so there is no button, and the text asks for an update.
+$m = gu_model(['pending_kernel' => '6.18.70-Unraid'] + $base);
+check('model: a staged kernel this version lists no module for asks for a plugin update', $m['ready'] === false && $m['steps'][0]['actions'] === []
+    && $m['steps'][0]['current'] === true && str_contains($m['steps'][0]['text'], 'update GPU Unlock on the Plugins page')
+    && count(array_filter($m['notices'], static fn (array $n): bool => str_contains($n['text'], 'before you reboot') && !isset($n['action']))) === 1);
+$m = gu_model(['module_present' => false, 'module_pinned' => false] + $base);
+check('model: so does a running kernel it lists no module for', $m['ready'] === false && $m['steps'][0]['actions'] === []
+    && str_contains($m['steps'][0]['text'], 'carries no checksum for a module built for 6.18.58-Unraid'));
+$m = gu_model(['module_present' => false] + $base);
+check('model: a listed module that is not on the flash drive gets the Fetch button', $m['steps'][0]['actions'][0][0] === 'fetch');
 $m = gu_model(['pending_kernel' => '6.18.70-Unraid', 'pending_module_present' => true, 'module_present' => false] + $base);
 check('model: the staged kernel counts, not the running one', $m['ready'] === true && $m['steps'][0]['tone'] === 'ok');
 

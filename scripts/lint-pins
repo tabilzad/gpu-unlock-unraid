@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# lint-pins: check modules.sha256, the SHA-256 of every published kernel module.
+#
+#   lint-pins [--release] [FILE]
+#
+# The plugin loads a module into the kernel only when its SHA-256 is in this
+# file, which ships inside the package the plg pins. So the file has to be
+# exact:
+#   - a line is a comment, blank, or "<64 hex>  gpu_unlock-<version>-<kernel>.ko"
+#     (the sha256sum format),
+#   - <version> is MODULE_VERSION from versions.env (a new gpu_unlock version
+#     starts from an empty list: its modules are new builds),
+#   - no module is listed twice, and the lines are in kernel order.
+#
+# --release adds what a plugin release needs: at least one module, and one for
+# every kernel in kernels.txt that is not older than MIN_KERNEL. A release
+# without them would leave servers on those kernels with nothing to fetch.
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+readonly REPO_ROOT
+
+release=0
+file="$REPO_ROOT/modules.sha256"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --release) release=1 ;;
+    -*)
+      printf 'lint-pins: unknown option %s\n' "$1" >&2
+      exit 2
+      ;;
+    *) file=$1 ;;
+  esac
+  shift
+done
+
+problems=0
+problem() {
+  printf 'lint-pins: %s\n' "$*" >&2
+  problems=1
+}
+
+[ -f "$file" ] || {
+  problem "$file not found"
+  exit 1
+}
+mv=$(sed -n 's/^MODULE_VERSION=//p' "$REPO_ROOT/versions.env" | head -n1)
+min=$(sed -n 's/^MIN_KERNEL=//p' "$REPO_ROOT/versions.env" | head -n1)
+[[ "$mv" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+  problem "MODULE_VERSION in versions.env is missing or malformed"
+  exit 1
+}
+if grep -q $'\r' "$file"; then
+  problem "$file has CR line endings"
+fi
+
+line_re="^[0-9a-f]{64}  gpu_unlock-${mv//./\\.}-([0-9]+\.[0-9]+\.[0-9]+-Unraid)\.ko\$"
+kernels=""
+n=0
+while IFS= read -r line || [ -n "$line" ]; do
+  n=$((n + 1))
+  case "$line" in
+    '' | '#'*) continue ;;
+  esac
+  if [[ "$line" =~ $line_re ]]; then
+    kernels="$kernels${BASH_REMATCH[1]}
+"
+  else
+    problem "line $n is not '<sha256>  gpu_unlock-$mv-<kernel>.ko': $line"
+  fi
+done <"$file"
+kernels=$(printf '%s' "$kernels" | sed '/^$/d')
+
+dup=$(printf '%s\n' "$kernels" | sed '/^$/d' | sort | uniq -d | tr '\n' ' ')
+[ -z "$dup" ] || problem "listed more than once: $dup"
+if [ "$kernels" != "$(printf '%s\n' "$kernels" | sort -V)" ]; then
+  problem "the lines are not in kernel order (sort -V)"
+fi
+
+if [ "$release" = 1 ]; then
+  [ -n "$kernels" ] || problem "no module is pinned: a release would fetch nothing"
+  # ge A B: version A is B or newer
+  ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    [ -z "$min" ] || ge "$k" "$min-Unraid" || continue
+    printf '%s\n' "$kernels" | grep -qx "$k" || problem "kernels.txt lists $k but no gpu_unlock $mv module is pinned for it (run the Modules workflow)"
+  done < <(sed 's/#.*//' "$REPO_ROOT/kernels.txt" | tr -d ' \t' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+-Unraid$' || true)
+fi
+
+[ "$problems" = 0 ] || exit 1
+printf 'lint-pins: ok (%s module(s) of gpu_unlock %s)\n' "$(printf '%s\n' "$kernels" | sed '/^$/d' | wc -l | tr -d ' ')" "$mv"

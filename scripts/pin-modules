@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# pin-modules: record the SHA-256 of every published kernel module in
+# modules.sha256, or check the ones recorded.
+#
+#   pin-modules --repo OWNER/NAME            add the published modules not listed yet
+#   pin-modules --repo OWNER/NAME --verify   change nothing; check every listed module
+#
+# A module is "published" when the repository's release named after an Unraid
+# kernel (6.18.58-Unraid) carries gpu_unlock-<MODULE_VERSION>-<kernel>.ko.
+#
+# Adding: each new module is downloaded and hashed here, and the hash has to
+# equal the digest GitHub reports for the asset. A line that is already there
+# is never changed. If the published module of a listed kernel no longer has
+# the listed digest, the run fails: a published module is never replaced, so
+# that is either a mistake to undo or an attack to look into. The kernels
+# added are printed on stdout, one per line; everything else goes to stderr.
+#
+# --verify downloads every listed module and compares its bytes with the
+# list; it fails for a mismatch and for a listed module that is not published.
+#
+# Needs gh (authenticated, or GH_TOKEN), jq and sha256sum.
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+readonly REPO_ROOT
+
+die() {
+  printf 'pin-modules: %s\n' "$*" >&2
+  exit 1
+}
+say() {
+  printf 'pin-modules: %s\n' "$*" >&2
+}
+
+repo=""
+verify=0
+file="$REPO_ROOT/modules.sha256"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo)
+      repo=${2:-}
+      shift 2
+      ;;
+    --verify)
+      verify=1
+      shift
+      ;;
+    --file)
+      file=${2:-}
+      shift 2
+      ;;
+    *) die "unknown argument '$1'" ;;
+  esac
+done
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo OWNER/NAME is required"
+[ -f "$file" ] || die "$file not found"
+mv=$(sed -n 's/^MODULE_VERSION=//p' "$REPO_ROOT/versions.env" | head -n1)
+[[ "$mv" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "MODULE_VERSION in versions.env is missing or malformed"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pin-modules.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+
+# pin_of NAME: the SHA-256 listed for NAME (nothing when it is not listed).
+pin_of() {
+  awk -v name="$1" '$2 == name && length($1) == 64 { print $1; exit }' "$file"
+}
+
+# Every published module of the pinned version: "<kernel> <digest or ->".
+# (tr: jq on Windows ends its lines with CR LF.)
+published=$(gh api --paginate "repos/$repo/releases?per_page=100" |
+  jq -r --arg mv "$mv" '.[] | select(.draft | not) | .tag_name as $t
+    | select($t | test("^[0-9]+\\.[0-9]+\\.[0-9]+-Unraid$"))
+    | .assets[] | select(.name == "gpu_unlock-\($mv)-\($t).ko")
+    | "\($t) \(.digest // "-")"' | tr -d '\r' | sort -V)
+
+# fetch_sha256 KERNEL: download the published module and print its SHA-256.
+fetch_sha256() {
+  local k=$1 name="gpu_unlock-$mv-$1.ko"
+  rm -rf -- "$tmp/dl"
+  mkdir -- "$tmp/dl"
+  gh release download "$k" -R "$repo" -p "$name" -D "$tmp/dl" >&2 || die "could not download $name from the release $k"
+  [ -s "$tmp/dl/$name" ] || die "the release $k has an empty $name"
+  sha256sum -- "$tmp/dl/$name" | cut -d' ' -f1
+}
+
+bad=0
+added=""
+while read -r k digest; do
+  [ -n "$k" ] || continue
+  name="gpu_unlock-$mv-$k.ko"
+  pin=$(pin_of "$name")
+  digest=${digest#sha256:}
+  if [ -n "$pin" ]; then
+    if [ "$digest" != - ] && [ "$digest" != "$pin" ]; then
+      say "MISMATCH: $name is listed as $pin but the release now has $digest"
+      bad=1
+      continue
+    fi
+    if [ "$verify" = 1 ]; then
+      actual=$(fetch_sha256 "$k")
+      if [ "$actual" = "$pin" ]; then
+        say "ok: $name"
+      else
+        say "MISMATCH: $name is listed as $pin but its bytes hash to $actual"
+        bad=1
+      fi
+    fi
+    continue
+  fi
+  [ "$verify" = 0 ] || {
+    say "published but not listed: $name"
+    continue
+  }
+  actual=$(fetch_sha256 "$k")
+  [[ "$actual" =~ ^[0-9a-f]{64}$ ]] || die "could not hash $name"
+  if [ "$digest" != - ] && [ "$digest" != "$actual" ]; then
+    die "$name hashes to $actual but GitHub reports $digest for the asset"
+  fi
+  printf '%s  %s\n' "$actual" "$name" >>"$tmp/new"
+  added="$added$k
+"
+  say "added: $name $actual"
+done <<<"$published"
+
+if [ "$verify" = 1 ]; then
+  # A listed module the release no longer carries.
+  while read -r _ name; do
+    k=${name#"gpu_unlock-$mv-"}
+    k=${k%.ko}
+    printf '%s\n' "$published" | grep -q "^$k " || {
+      say "MISSING: $name is listed but the release $k does not carry it"
+      bad=1
+    }
+  done < <(grep -E '^[0-9a-f]{64}  ' "$file" || true)
+fi
+[ "$bad" = 0 ] || die "the list and the published modules disagree; nothing was changed"
+[ "$verify" = 0 ] || {
+  say "every listed module matches its published bytes"
+  exit 0
+}
+
+if [ -s "$tmp/new" ]; then
+  # The comment block at the top stays; the entries follow in kernel order.
+  {
+    awk '/^#/ || /^$/ { print; next } { exit }' "$file"
+    {
+      grep -E '^[0-9a-f]{64}  ' "$file" || true
+      cat "$tmp/new"
+    } | LC_ALL=C sort -V -k2,2
+  } >"$tmp/out"
+  cat "$tmp/out" >"$file"
+else
+  say "nothing to add: every published gpu_unlock $mv module is listed"
+fi
+printf '%s' "$added"

@@ -3,7 +3,13 @@ name: Release
 # A tag v* produces a GitHub release carrying the rendered .plg, the package
 # and SHA256SUMS. The plugin manager on Unraid downloads the package from the
 # release and compares it with the sha256 rendered into the plg, so the files
-# attached here are the only place the plugin ever installs from.
+# attached here are the only place the plugin ever installs from. The package
+# holds modules.sha256, so the release also fixes which kernel modules the
+# plugin may fetch.
+#
+# Two ways in: a v* tag pushed by hand, and the Modules workflow, which calls
+# this one with the tag it made after listing the modules for new kernels (a
+# tag pushed with a workflow's own token starts no workflow).
 #
 # Every tag is published as a full "latest" release: the plg's pluginURL is
 # "releases/latest/download/gpu-unlock.plg", which is how installed copies
@@ -14,6 +20,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_call:
+    inputs:
+      tag:
+        description: 'The v* tag to release'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -29,6 +41,7 @@ jobs:
       - name: Checkout (with tags, for the date-based plugin version)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
@@ -36,10 +49,15 @@ jobs:
       - name: make check
         run: ./scripts/dev-env --root make check
 
+      # A release has to list a module for every kernel in kernels.txt: a
+      # server gets no module its plugin version does not list.
+      - name: The modules a release needs are listed
+        run: ./scripts/lint-pins --release
+
       - name: Build the package and render the plg
         id: build
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -62,6 +80,7 @@ jobs:
             echo
             echo "Plugin version: \`$version\` (tag $TAG)"
             echo "gpu_unlock: \`$(sed -n 's/^MODULE_VERSION=//p' versions.env)\` from Zagitta/gpu-unlock@\`$(sed -n 's/^UPSTREAM_REF=//p' versions.env | cut -c1-12)\`, firmware \`$(sed -n 's/^NV=//p' versions.env)\` generated locally"
+            echo "Kernel modules this version fetches (\`modules.sha256\` in the package): $(grep -cE '^[0-9a-f]{64}  ' modules.sha256), newest $(grep -oE '[0-9]+\.[0-9]+\.[0-9]+-Unraid' modules.sha256 | sort -V | tail -n1)"
             echo
             echo "Install URL: \`https://github.com/${REPO}/releases/download/${TAG}/gpu-unlock.plg\`"
           } >> dist/notes.md
@@ -71,7 +90,7 @@ jobs:
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
           VERSION: ${{ steps.build.outputs.version }}
         run: |
           set -euo pipefail

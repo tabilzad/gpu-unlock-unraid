@@ -11,6 +11,10 @@
 # single kernel by hand: Actions, Modules, Run workflow,
 # kernels=6.12.54-Unraid.
 #
+# A plugin release has to list a module for every kernel named here
+# (modules.sha256, checked by scripts/lint-pins --release), so add a line
+# only for a kernel ich777 has published a tree for.
+#
 # Stable Unraid releases and their kernels:
 6.12.24-Unraid   # Unraid 7.1.x
 6.12.54-Unraid   # Unraid 7.2.0 to 7.2.4
