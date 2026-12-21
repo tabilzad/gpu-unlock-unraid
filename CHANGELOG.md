@@ -3,6 +3,15 @@
 All notable changes to the GPU Unlock plugin for Unraid. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.1] - 2026-12-21
+
+### Added
+
+- Unraid kernel 6.18.68-Unraid: the SHA-256 of its gpu_unlock module is in
+  `modules.sha256`, so the plugin fetches the module for it.
+- Unraid kernel 6.18.69-Unraid: the SHA-256 of its gpu_unlock module is in
+  `modules.sha256`, so the plugin fetches the module for it.
+
 ## [0.5.0] - 2026-12-17
 
 ### Security
